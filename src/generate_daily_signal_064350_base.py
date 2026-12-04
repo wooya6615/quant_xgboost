@@ -11,6 +11,18 @@ features)은 전부 뺌 -- 이 모델은 BASE 13개 feature만 씀.
 읽을 것 -- "잠정 통과 -- 완전 배포 적합 아님" 상태. paper trading(모의투자)
 용도로만 쓸 것.
 
+[수정 2026-10-20]
+    0) 데이터 소스를 yfinance -> pykrx(KRX 공식)로 교체 (load_data_krx).
+       yfinance가 KRX 최신 일봉을 하루 늦게 주고 064350 종가도 최대 1.6% 어긋났음.
+       [주의] 모델이 yfinance 데이터로 학습됐다면 학습 데이터도 같은 소스로 재생성/재학습할 것.
+    1) 낡은 데이터 방어: 실제 마지막 봉이 "기대 마지막 봉"(기준일, 장 미마감이면
+       직전 영업일)보다 오래됐으면 신호를 출력하지 않고 중단함. yfinance가 KRX
+       최신 일봉을 하루 늦게 반영해서, 10-16 종가까지만 쓰고도 "10-20 기준 신호"가
+       출력되던 문제(진입일 10-19가 신호일보다 앞서는 역전)를 막기 위함.
+       KRX 공휴일은 BDay가 모르므로 연휴 직후 오탐 시 --allow-stale로 우회.
+    2) Timedelta(days=...) 덧셈에서 나던 NumPy DeprecationWarning을
+       pd.DateOffset(days=...)로 교체.
+
 [포지션 추적 관련 중요 사항]
     - 상태 파일(models/064350_position_state.json)이 없으면 "포지션 없음"으로
       취급함 -- 과거 이력을 소급해서 채울 필요 없음. 실제로 모의투자를 시작하는
@@ -26,6 +38,7 @@ features)은 전부 뺌 -- 이 모델은 BASE 13개 feature만 씀.
 사용법 (레포 루트에서):
     python src/generate_daily_signal_064350_base.py                # 오늘 날짜 기준, 포지션 추적됨
     python src/generate_daily_signal_064350_base.py 2026-08-10      # 특정 날짜 재현, 포지션 추적 안 함
+    python src/generate_daily_signal_064350_base.py --allow-stale   # 낡은 데이터 경고 무시 (공휴일 등)
     python src/generate_daily_signal_064350_base.py --close                    # 포지션 청산 처리만
     python src/generate_daily_signal_064350_base.py --close --close-price 52000 # 청산가 기록까지
 
@@ -43,9 +56,12 @@ from zoneinfo import ZoneInfo
 
 import joblib
 import pandas as pd
+from dotenv import load_dotenv
+load_dotenv()  # .env에서 KRX 로그인 정보 읽기
+from pykrx import stock   # KRX 공식 데이터 (로그인 처리는 기존 환경 설정을 따름)
 
 from feature_engineering import (
-    load_data, add_momentum_features, add_volatility_features,
+    add_momentum_features, add_volatility_features,
     add_volume_features, add_relative_strength_features,
 )
 from labeling_triple_barrier import get_daily_volatility
@@ -68,7 +84,8 @@ FEATURE_COLS_BASE = [
 
 TICKER = "064350.KS"
 TICKER_KRX = "064350"
-BENCHMARK = "^KS11"
+BENCHMARK = "^KS11"        # (yfinance용, 현재 미사용)
+BENCHMARK_KRX = "1001"     # pykrx 코스피 지수 코드
 
 KRX_TZ = ZoneInfo("Asia/Seoul")
 KRX_CLOSE_HOUR, KRX_CLOSE_MINUTE = 15, 30  # 코스피/코스닥 정규장 마감 15:30 KST
@@ -77,6 +94,47 @@ KRX_CLOSE_HOUR, KRX_CLOSE_MINUTE = 15, 30  # 코스피/코스닥 정규장 마�
 def _market_closed_today() -> bool:
     now_kst = datetime.now(KRX_TZ)
     return (now_kst.hour, now_kst.minute) >= (KRX_CLOSE_HOUR, KRX_CLOSE_MINUTE)
+
+
+_OHLCV_RENAME = {"시가": "Open", "고가": "High", "저가": "Low", "종가": "Close", "거래량": "Volume"}
+
+
+def _to_yf_format(raw: pd.DataFrame) -> pd.DataFrame:
+    """pykrx 한글 컬럼 -> yfinance식 영문 컬럼(Open/High/Low/Close/Volume)로 변환."""
+    out = raw.rename(columns=_OHLCV_RENAME)
+    cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in out.columns]
+    out = out[cols].copy()
+    out.index = pd.to_datetime(out.index)
+    out.index.name = "Date"
+    return out.sort_index()
+
+
+def load_data_krx(start: str, end: str) -> tuple:
+    """
+    pykrx로 종목(064350)과 코스피 지수(1001)를 받아 yfinance load_data와 같은 모양
+    (영문 OHLCV 컬럼, DatetimeIndex 오름차순)으로 반환.
+    [주의] feature_engineering.load_data의 반환 형식은 직접 못 봤음 -- bench가 Series이거나
+    다른 컬럼 구성을 기대하면 add_relative_strength_features에서 에러가 날 수 있음.
+    """
+    s, e = start.replace("-", ""), end.replace("-", "")
+    df = _to_yf_format(stock.get_market_ohlcv(s, e, TICKER_KRX))
+    bench = _to_yf_format(stock.get_index_ohlcv(s, e, BENCHMARK_KRX))
+    if df.empty or bench.empty:
+        raise ValueError(f"pykrx 데이터가 비어있음 ({start} ~ {end}) -- 로그인/기간 확인")
+    return df, bench
+
+
+def expected_last_bar(as_of_ts: pd.Timestamp) -> pd.Timestamp:
+    """
+    기준일 시점에 데이터에 존재해야 하는 '마지막 확정 봉' 날짜.
+    - 기준일이 오늘이고 장이 아직 안 끝났으면 오늘 봉은 미확정 -> 직전 영업일
+    - 주말이면 직전 영업일
+    KRX 공휴일은 모름 (BDay 기준) -- 연휴 직후엔 오탐 가능, --allow-stale로 우회.
+    """
+    d = as_of_ts.normalize()
+    if d == pd.Timestamp.today().normalize() and not _market_closed_today():
+        d = d - pd.tseries.offsets.BDay(1)
+    return pd.tseries.offsets.BDay().rollback(d)
 
 
 # ------------------------------------------------------------------
@@ -112,13 +170,14 @@ def close_position(close_price: float = None):
 # ------------------------------------------------------------------
 # feature 계산
 # ------------------------------------------------------------------
-def compute_latest_features(as_of_date: str = None, lookback_days: int = 400) -> tuple:
+def compute_latest_features(as_of_date: str = None, lookback_days: int = 400,
+                            allow_stale: bool = False) -> tuple:
     as_of_ts = pd.Timestamp.today() if as_of_date is None else pd.Timestamp(as_of_date)
 
-    end = (as_of_ts + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    start = (as_of_ts - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    end = (as_of_ts + pd.DateOffset(days=1)).strftime("%Y-%m-%d")
+    start = (as_of_ts - pd.DateOffset(days=lookback_days)).strftime("%Y-%m-%d")
 
-    df, bench = load_data(TICKER, BENCHMARK, start, end)
+    df, bench = load_data_krx(start, end)
     df = df[df.index <= as_of_ts]
 
     today_ts = pd.Timestamp.today().normalize()
@@ -130,6 +189,17 @@ def compute_latest_features(as_of_date: str = None, lookback_days: int = 400) ->
 
     if df.empty:
         raise ValueError(f"as_of_date={as_of_ts.date()} 이전 데이터가 없음")
+
+    # --- 낡은 데이터 방어 (yfinance 지연 등) ---
+    last_bar = df.index[-1].normalize()
+    exp_bar = expected_last_bar(as_of_ts)
+    if last_bar < exp_bar:
+        msg = (f"데이터가 낡았음: 마지막 봉 {last_bar.date()} < 기대 {exp_bar.date()} "
+               f"(yfinance 지연 가능)")
+        if allow_stale:
+            print(f"  [경고] {msg} -- --allow-stale로 계속 진행")
+        else:
+            raise ValueError(msg + ". 공휴일 직후라면 --allow-stale로 무시 가능")
 
     df = add_momentum_features(df)
     df = add_volatility_features(df)
@@ -155,6 +225,8 @@ def estimate_entry_and_vertical_barrier_dates(last_confirmed_date: pd.Timestamp)
     """
     [주의] 미래 날짜라 실제 KRX 개장일(공휴일 등)을 정확히 반영 못 함 --
     주말만 제외한 영업일 근사치. 실제 강제청산일은 이보다 며칠 뒤로 밀릴 수 있음.
+    last_confirmed_date는 데이터의 마지막 봉이므로, compute_latest_features의
+    낡은 데이터 방어를 통과했다면 곧 '기준일 직전 확정 봉'과 같음.
     """
     entry_date = last_confirmed_date + pd.tseries.offsets.BDay(1)
     vertical_barrier_date = entry_date + pd.tseries.offsets.BDay(NUM_DAYS)
@@ -169,6 +241,8 @@ if __name__ == "__main__":
                          help="현재 보유 포지션을 청산 처리 (익절/손절이 실제로 체결된 후 수동 기록)")
     parser.add_argument("--close-price", type=float, default=None,
                          help="청산 체결가 (기록용, 선택)")
+    parser.add_argument("--allow-stale", action="store_true",
+                         help="마지막 봉이 기대 날짜보다 오래돼도 진행 (공휴일 직후 등)")
     args = parser.parse_args()
 
     if args.close:
@@ -217,7 +291,9 @@ if __name__ == "__main__":
     print()
 
     model = joblib.load(MODEL_PATH)
-    X_latest, pt_pct, sl_pct, last_confirmed_date = compute_latest_features(as_of_date=AS_OF_DATE)
+    X_latest, pt_pct, sl_pct, last_confirmed_date = compute_latest_features(
+        as_of_date=AS_OF_DATE, allow_stale=args.allow_stale,
+    )
     proba = model.predict_proba(X_latest.values.reshape(1, -1))[0, 1]
     signal = "매수 신호" if proba >= threshold else "대기"
 

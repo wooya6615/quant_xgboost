@@ -1096,6 +1096,8 @@ mkt_ma_ratio_120)를 추가하면 트리가 국면별로 다른 조건부 구조
 |---|---|---|
 | BASE | 24.38 / 26.69 / 13.13 / 16.07 / 23.99 | 20.85 |
 | BASE+TREND | 20.44 / 32.72 / 26.71 / 22.48 / 26.91 | 25.85 |
+![seed별 순수익](images/trend_regime_net_return_by_seed_064350.png)
+![누적 수익 곡선](images/trend_regime_equity_064350.png)
 
 관문: G1(vs B&H) 5/5, **G2(vs BASE) 4/5 (seed 42 미달)**, G3(2025 제외) 5/5,
 G4(상위5 제외) 5/5. 추세 피처 워밍업으로 98행 제거(2775 -> 2677), 이번 BASE 수치는
@@ -1106,6 +1108,9 @@ production 기록과 fold 경계가 달라 직접 비교 불가.
 편차 축소는 있었으나 기준 미달 후 seed 확대/평균 기준 전환은 사후 기준 도입이라 하지 않음.
 
 ### 메커니즘 진단 (판정 무관, seed=42 OOS SHAP)
+![진입 국면별 거래 성과](images/trend_regime_by_regime_064350.png)
+![추세 x BASE interaction](images/trend_interaction_heatmap_064350.png)
+![국면별 SHAP dependence](images/trend_dependence_064350.png)
 - 순환이동 null(20회) 대비 추세 interaction 비중 60.9% vs null 평균 57.4%(상단 59.8%)
   -> 19/20으로 경계선 통과. 겉보기 interaction의 대부분은 "시기 외우기"였고 순수 국면
   구조는 약 3.5%p. 합성 랜덤워크 smoke test에서도 추세 피처가 SHAP 1위/interaction

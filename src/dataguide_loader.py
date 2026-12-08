@@ -57,6 +57,12 @@ INDEX_RULES = [   # 지수 파일은 Symbol Name으로 구분. KOSPI200을 먼�
     ("kospi200", ["KOSPI200", "KOSPI 200", "코스피200", "코스피 200"]),
     ("kospi", ["KOSPI", "코스피"]),   # 코스피 종합 (I.001)
 ]
+# FnGuide Sector Code (= WICS 대분류) -> 섹터명
+FGSC_NAMES = {
+    "FGSC.10": "에너지", "FGSC.15": "소재", "FGSC.20": "산업재", "FGSC.25": "경기관련소비재",
+    "FGSC.30": "필수소비재", "FGSC.35": "건강관리", "FGSC.40": "금융", "FGSC.45": "IT",
+    "FGSC.50": "커뮤니케이션서비스", "FGSC.55": "유틸리티",
+}
 MEMBER_TRUE = {"1", "1.0", "y", "yes", "o", "true", "편입", "포함"}
 
 
@@ -201,7 +207,13 @@ def _read_cross_section(path: Path) -> pd.Series:
 
 
 def load_sectors() -> pd.Series:
-    """반환: ticker -> 섹터명. 시계열 형식이면 종목별 마지막 유효값, 특정시점 형식이면 그 값."""
+    """
+    반환: ticker -> 섹터명. 시계열 형식이면 종목별 마지막 유효값, 특정시점 형식이면 그 값.
+
+    [주의] 특정시점 'Current'로 뽑으면 합병·상장폐지 종목은 값이 비어 있음 (현재 상장 종목만
+    분류가 있음). 그 종목들이 바로 생존편향 제거용으로 넣은 종목이라 UNKNOWN으로 두면 안 됨 --
+    월간 시계열로 뽑아서 종목별 마지막 값을 쓰는 게 맞음.
+    """
     paths = sorted(p for p in DG_DIR.glob("sector_*") if p.suffix.lower() in (".xlsx", ".xlsm", ".xls", ".csv"))
     if not paths:
         raise FileNotFoundError(f"{DG_DIR}에 sector_* 파일이 없음")
@@ -215,8 +227,10 @@ def load_sectors() -> pd.Series:
         except ValueError:          # 아이템명 행/날짜 행이 없으면 특정시점 형식
             parts.append(_read_cross_section(p))
     s = pd.concat(parts)
+    s = s.dropna()
     s = s[~s.index.duplicated(keep="last")].astype(str).str.strip()
-    s = s[(s != "") & (s.str.lower() != "nan")]
+    s = s[(s != "") & (~s.str.lower().isin(["nan", "none"]))]
+    s = s.map(lambda v: FGSC_NAMES.get(v, v))
     counts = s.value_counts()
     print(f"  섹터: {len(counts)}개, 종목 {len(s)}개 -- 상위: {counts.head(5).to_dict()}")
     if counts.iloc[0] / len(s) > 0.4:
@@ -233,4 +247,5 @@ def membership_daily(membership: pd.DataFrame, ticker: str, dates: pd.DatetimeIn
     m = membership.loc[membership["ticker"] == ticker].set_index("date")["member"].sort_index()
     if m.empty:
         return pd.Series(False, index=dates)
-    return m.reindex(m.index.union(dates)).ffill().reindex(dates).fillna(False).astype(bool)
+    m = m.astype(float)   # bool 그대로 reindex하면 object가 돼서 ffill 때 FutureWarning
+    return m.reindex(m.index.union(dates)).ffill().reindex(dates).fillna(0.0).astype(bool)

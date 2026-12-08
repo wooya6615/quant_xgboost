@@ -29,3 +29,7 @@ Kiwoom-REST-API/
 
 *.joblib
 *.json
+*.xlsx
+*.txt
+
+/data/

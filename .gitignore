@@ -31,3 +31,5 @@ Kiwoom-REST-API/
 *.json
 *.xlsx
 *.txt
+
+/data/

@@ -98,8 +98,8 @@ def build_one(ticker: str, px: pd.DataFrame, bench: pd.DataFrame, member: pd.Ser
     df["ret_tb"] = bins["ret"]
     df["touch_time"] = bins["touch_time"]
     df["holding_rows_tb"] = bins["holding_rows_tb"]
-    df["forced_exit"] = bins["forced_exit"].reindex(df.index).fillna(False).astype(bool)
-    df["member"] = member.reindex(df.index).fillna(False).astype(bool)
+    df["forced_exit"] = bins["forced_exit"].astype(bool).reindex(df.index, fill_value=False)
+    df["member"] = member.astype(bool).reindex(df.index, fill_value=False)
     df["ticker"] = ticker
     df["sector"] = sector
     df["delisted"] = delisted
@@ -149,7 +149,9 @@ if __name__ == "__main__":
     print(f"날짜당 종목 수: 중앙값 {per_date.median():.0f}, 최소 {per_date.min()}, 최대 {per_date.max()} "
           f"(라벨/워밍업 때문에 200보다 약간 적은 게 정상)")
     print(f"강제청산 이벤트: {int(pool['forced_exit'].sum())}건 / 평균 ret_tb {pool.loc[pool['forced_exit'], 'ret_tb'].mean():+.2%}")
-    print(f"섹터 UNKNOWN 종목: {pool.loc[pool['sector'] == 'UNKNOWN', 'ticker'].nunique()}개")
+    unknown = sorted(pool.loc[pool["sector"] == "UNKNOWN", "ticker"].unique())
+    print(f"섹터 UNKNOWN 종목: {len(unknown)}개" + (f" -- {unknown[:10]}... 섹터 파일을 월간 시계열로 "
+          f"다시 뽑을 것 (G5에서 UNKNOWN이 가짜 섹터로 묶임)" if unknown else ""))
     print(f"라벨 분포: {(pool['label_tb'] > 0).mean():.3f} (label_tb > 0 비율)")
     assert not pool[FEATURE_COLS_BASE + TREND_FEATURE_COLS].isna().any().any()
     assert not pool.reset_index().duplicated(["date", "ticker"]).any(), "(date, ticker) 중복"
